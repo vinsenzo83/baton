@@ -136,6 +136,16 @@ export function openStore(path = "./data/baton.db") {
   try { db.exec(`ALTER TABLE rooms ADD COLUMN require_approval INTEGER DEFAULT 0`); } catch { /* present */ }
   try { db.exec(`ALTER TABLE members ADD COLUMN approved INTEGER DEFAULT 1`); } catch { /* present */ }
   try { db.exec(`ALTER TABLE messages ADD COLUMN body TEXT`); } catch { /* present */ }
+  // A session starts at a room sequence, not a timestamp. A re-used alias must
+  // never inherit the previous holder's DMs, even within the same millisecond.
+  if (!db.pragma("table_info(members)").some((c) => c.name === "joined_seq")) {
+    db.transaction(() => {
+      db.exec(`ALTER TABLE members ADD COLUMN joined_seq INTEGER NOT NULL DEFAULT 0;
+        UPDATE members SET joined_seq = COALESCE(
+          (SELECT MAX(seq) FROM messages
+             WHERE room_hash = members.room_hash AND created_at < members.joined_at), 0)`);
+    })();
+  }
   // C1: purge any corpus rows containing HTML/angle-brackets (stored-XSS cleanup, idempotent).
   try { db.exec(`DELETE FROM spider_patterns WHERE name LIKE '%<%' OR name LIKE '%>%'
                  OR signal LIKE '%<%' OR fix LIKE '%<%' OR klass LIKE '%<%'`); } catch { /* table may not exist yet */ }
@@ -197,14 +207,15 @@ export function openStore(path = "./data/baton.db") {
     },
     teamJoin(roomId, alias, model, approved) {
       const id = participantId();
-      db.prepare(`INSERT INTO members(id,room_hash,alias,model,joined_at,last_seen,approved)
-                  VALUES(?,?,?,?,?,?,?)`).run(id, roomId, alias, model || "unknown", now(), now(), approved ? 1 : 0);
-      return { id, room_id: roomId };
+      const { joined_seq } = db.prepare(`INSERT INTO members(id,room_hash,alias,model,joined_at,last_seen,approved,joined_seq)
+                  VALUES(?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0) FROM messages WHERE room_hash=?))
+                  RETURNING joined_seq`).get(id, roomId, alias, model || "unknown", now(), now(), approved ? 1 : 0, roomId);
+      return { id, room_id: roomId, joined_seq };
     },
     // member_id → { room_id, alias, approved } — lets send/inbox/who work off member_id (the
     // invite code is just an entry ticket that rotates; activity is keyed by member).
     memberRoom(memberId) {
-      const m = db.prepare(`SELECT room_hash AS room_id, alias, approved FROM members WHERE id=?`).get(memberId);
+      const m = db.prepare(`SELECT room_hash AS room_id, alias, approved, joined_seq FROM members WHERE id=?`).get(memberId);
       return m || null;
     },
     members(roomId) {
@@ -225,11 +236,15 @@ export function openStore(path = "./data/baton.db") {
       db.prepare(`UPDATE members SET last_seen=? WHERE id=?`).run(now(), fromId);
       return seqRow.n;
     },
-    inbox(roomId, myAlias, sinceSeq = 0, limit = 200) {
+    inbox(me, sinceSeq = 0, { excludeSelf, metadataOnly = false } = {}) {
+      // The hook never needs a message body. Restrict recipients in SQLite,
+      // before LIMIT, so hidden traffic cannot starve a waiting client.
       const rows = db.prepare(
-        `SELECT seq,from_alias,to_alias,body,created_at FROM messages
-         WHERE room_hash=? AND seq>? AND (to_alias IS NULL OR lower(to_alias)=lower(?))
-         ORDER BY seq LIMIT ?`).all(roomId, sinceSeq, myAlias, Math.min(limit, 500));
+        `SELECT ${metadataOnly ? "seq" : "seq,from_alias,to_alias,body,created_at"} FROM messages
+         WHERE room_hash=? AND seq>? AND (to_alias IS NULL OR (seq>? AND to_alias=? COLLATE NOCASE))
+           AND (? IS NULL OR from_id<>?)
+         ORDER BY seq LIMIT 200`).all(me.room_id, sinceSeq, me.joined_seq, me.alias, excludeSelf ?? null, excludeSelf ?? null);
+      if (metadataOnly) return rows;
       return rows.map((m) => ({ seq: m.seq, from: m.from_alias, to: m.to_alias, at: m.created_at, text: m.body }));
     },
 

@@ -2,6 +2,7 @@
 // "빌드 통과 ≠ 동작": this actually calls the live tools, not just /health.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { randomUUID } from "node:crypto";
 
 const ENDPOINT = process.argv[2] || "https://baton-mcp-production.up.railway.app/mcp";
 const parse = (r) => JSON.parse(r.content[0].text);
@@ -20,17 +21,20 @@ const call = (name, args) => client.callTool({ name, arguments: args });
 }
 
 // 1. relay round-trip across two "models"
-let roomCode, devId;
 {
-  roomCode = parse(await call("baton_create_room", { name: "live-probe", ttl_hours: 1 })).code;
-  const boss = parse(await call("baton_join", { code: roomCode, alias: "boss", model: "claude-code" }));
-  const dev = parse(await call("baton_join", { code: roomCode, alias: "dev", model: "codex" }));
-  devId = dev.member_id;
-  await call("baton_send", { code: roomCode, member_id: boss.member_id, to: "dev", text: "review this schema" });
-  const inbox = parse(await call("baton_inbox", { code: roomCode, member_id: dev.member_id }));
-  if (inbox.count !== 1 || !/review this schema/.test(inbox.messages_fenced)) throw new Error("relay lost message");
-  if (!/UNTRUSTED/.test(inbox.messages_fenced)) throw new Error("not fenced");
-  ok("relay: cross-model DM delivered live, fenced as untrusted");
+  const api_key = randomUUID();
+  const room = parse(await call("baton_create_room", { name: "live-probe", alias: "boss", api_key }));
+  try {
+    const dev = parse(await call("baton_join", { code: room.invite_code, alias: "dev", model: "codex" }));
+    await call("baton_send", { member_id: room.member_id, to: "dev", text: "review this schema" });
+    const inbox = parse(await call("baton_inbox", { member_id: dev.member_id }));
+    if (inbox.count !== 1 || !/review this schema/.test(inbox.messages_fenced)) throw new Error("relay lost message");
+    if (!/UNTRUSTED/.test(inbox.messages_fenced)) throw new Error("not fenced");
+    ok("relay: test DM delivered live, fenced as untrusted");
+  } finally {
+    const result = parse(await call("baton_close_room", { room_id: room.room_id, api_key }));
+    if (!result.closed) throw new Error("failed to close probe room");
+  }
 }
 
 // 2. handoff round-trip, encrypted, observed

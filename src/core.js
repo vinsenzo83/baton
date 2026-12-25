@@ -11,6 +11,7 @@ import { gateVerdict, issueReceipt, verifyReceipt, tierOf, badgeFor } from "./ve
 import { planOf, monthKey, anonMonthly, isBillingOn } from "./plans.js";
 import { codeHash } from "./crypto.js";
 import { participantId } from "./ids.js";
+import { createWakeHub } from "./wake.js";
 import { paymentOptions, priceUsd, verifyPayment } from "./billing-crypto.js";
 
 const HOUR = 3600_000;
@@ -45,6 +46,9 @@ function sanitizeTtl(t) {
 }
 
 export function makeCore(store) {
+  const wake = createWakeHub(store);
+  const fenceMessages = (messages) => fenceUntrusted("messages",
+    messages.map((m) => ({ ...m, injection_flags: injectionFlags(m.text) })));
   // Resolve the caller's plan from an API key. An UNREGISTERED key must NOT get its own
   // quota bucket (that let anyone bypass the Free limit by rotating random keys) — it's
   // treated as anonymous, sharing the single anon bucket. Only a registered account
@@ -167,7 +171,7 @@ export function makeCore(store) {
       }
       return {
         room_id, invite_code: invite, invite_expires_in_hours: 72,
-        member_id, alias: alias || null, require_approval: !!require_approval,
+        member_id, alias: alias || null, require_approval: !!require_approval, wake_since: 0,
         share: `Share this invite code (valid 72h): ${invite}. Reissue anytime with baton_new_invite.`,
         owner_note: "Keep room_id + your api_key to manage the room (new invite / approve / kick).",
       };
@@ -193,9 +197,9 @@ export function makeCore(store) {
       const room = store.getTeamRoom(room_id);
       const approved = !room.require_approval;
       const m = store.teamJoin(room_id, alias, model, approved);
-      return { member_id: m.id, alias, approved,
+      return { member_id: m.id, alias, approved, wake_since: m.joined_seq,
         hint: approved
-          ? "You're in. Use this member_id for baton_send / baton_inbox."
+          ? "Use this member_id for baton_send / baton_inbox. Use baton_wait with wake_since as since to wait for new messages."
           : "Waiting for the owner to approve you — ask them to run baton_approve." };
     },
 
@@ -203,20 +207,31 @@ export function makeCore(store) {
       const me = ctx(member_id);
       if (!me.approved) throw new Error("You're not approved into the room yet.");
       const { text: clean, redactions } = scrubSecrets(String(text || ""));
-      const seq = store.send(me.room_id, member_id, me.alias, to, clean);
-      return { seq, from: me.alias, to: to || "(all)", redactions };
+      const target = to == null || to === "" ? null : normalizeAlias(to);
+      if (target === "" || (to != null && typeof to !== "string")) throw new Error("Invalid recipient.");
+      return { ...wake.deliver(me, member_id, target, clean), from: me.alias, to: target || "(all)", redactions };
+    },
+
+    // MCP receives fenced messages. The local Claude hook only gets numbers.
+    async wait(args, { signal } = {}) {
+      const { rows, ...meta } = await wake.wait(args, { signal });
+      if (rows.length) store.touchMember(args.member_id);
+      return { ...meta, messages_fenced: fenceMessages(rows) };
+    },
+    async waitNotice(args, { signal } = {}) {
+      const client = ["claude-hook", "dashboard"].includes(args.client) ? args.client : "watch";
+      return wake.wait(args, { signal, client });
     },
 
     inbox({ member_id, since = 0 } = {}) {
       const me = ctx(member_id);
       if (!me.approved) throw new Error("You're not approved into the room yet.");   // 🟠 read gate
       store.touchMember(member_id);
-      const msgs = store.inbox(me.room_id, me.alias, since);
-      const flagged = msgs.map((m) => ({ ...m, injection_flags: injectionFlags(m.text) }));
+      const msgs = store.inbox(me, since);
       return {
         count: msgs.length,
         next_since: msgs.length ? msgs[msgs.length - 1].seq : since,
-        messages_fenced: fenceUntrusted("messages", flagged),
+        messages_fenced: fenceMessages(msgs),
       };
     },
 
@@ -225,32 +240,37 @@ export function makeCore(store) {
       const me = ctx(member_id);
       if (!me.approved) throw new Error("You're not approved into the room yet.");   // 🟠 read gate
       store.touchMember(member_id);
-      const messages = store.inbox(me.room_id, me.alias, since);
+      const messages = store.inbox(me, since);
       return { count: messages.length, next_since: messages.length ? messages[messages.length - 1].seq : since, messages };
     },
 
     who({ member_id, room_id, api_key } = {}) {
       const rid = room_id || (member_id ? ctx(member_id).room_id : null);
       if (!rid) throw new Error("member_id or room_id is required.");
-      if (room_id) { ownerOf(room_id, api_key); return { members: store.members(rid) }; }  // owner: full (ids for kick/approve)
+      const members = () => store.members(rid).map(m => ({ ...m, ...wake.status(m.id) }));
+      if (room_id) { ownerOf(room_id, api_key); return { members: members() }; }  // owner: full (ids for kick/approve)
       const me = ctx(member_id);
       if (!me.approved) throw new Error("You're not approved into the room yet.");
       // 🔴 member view: strip member ids — a participant must NOT learn others' bearer ids
       // (that would let them read others' DMs, impersonate, or kick via leave).
-      return { members: store.members(rid).map(({ id, ...pub }) => pub) };
+      return { members: members().map(({ id, ...pub }) => pub) };
     },
 
     // Leave a room — frees the seat immediately.
     leave({ member_id } = {}) {
       const m = store.memberRoom(member_id);
       if (!m) return { left: false };
-      return { left: store.leaveMember(m.room_id, member_id) };
+      const left = store.leaveMember(m.room_id, member_id);
+      if (left) wake.end(member_id);
+      return { left };
     },
 
     // Owner removes a participant.
     kick({ room_id, api_key, target_member_id } = {}) {
       ownerOf(room_id, api_key);
-      return { removed: store.leaveMember(room_id, target_member_id) };
+      const removed = store.leaveMember(room_id, target_member_id);
+      if (removed) wake.end(target_member_id);
+      return { removed };
     },
 
     // Owner approves a pending participant (when require_approval is on).
@@ -449,7 +469,7 @@ export function makeCore(store) {
         try {
           const m = store.memberRoom(member_id);
           if (m && m.approved) {
-            store.send(m.room_id, member_id, m.alias, null,
+            wake.deliver(m, member_id, null,
               `🏃 New baton: ${code}  ${badge} — receive with baton_receive`);
             store.addRoomHandoff(m.room_id, code);   // remember for "consolidate this room"
             delivered_to = m.room_id;
@@ -587,7 +607,10 @@ export function makeCore(store) {
     // Owner closes the whole team room (shreds it + invites + members + messages).
     closeRoom({ room_id, api_key } = {}) {
       ownerOf(room_id, api_key);
-      return { closed: store.deleteRoom(room_id) };
+      const members = store.members(room_id);
+      const closed = store.deleteRoom(room_id);
+      for (const m of members) wake.end(m.id);
+      return { closed };
     },
   };
 }

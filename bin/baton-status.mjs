@@ -1,46 +1,31 @@
 #!/usr/bin/env node
-// BATON statusLine segment — PER SESSION.
-//  • dim "○ baton"            = installed & available (MCP is user-scope → shows in every
-//                               session; means "ready", NOT connected).
-//  • colored "🏃 baton R · N" = THIS session is joined to room R, with N members live.
-// Reads only this session's own file (~/.baton/sessions/<id>.json). Member count is fetched
-// for THIS session's room only (5s cache, 0.6s timeout) — never broadcast to other sessions.
-import { readFileSync, writeFileSync } from "node:fs";
+// Per-session local cache only. No room code, member token or network requests.
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
-const DIM = "\x1b[2m", O = "\x1b[38;5;208m", G = "\x1b[32m", R = "\x1b[0m";
-const BASE = process.env.BATON_URL || "https://baton-mcp-production.up.railway.app";
-const inactive = () => process.stdout.write(`${DIM}○ baton${R}`);
-
-let input = "";
-process.stdin.on("data", (d) => (input += d));
-process.stdin.on("end", async () => {
-  let sid = null;
-  try { sid = JSON.parse(input || "{}").session_id; } catch { /* no stdin */ }
-  if (!sid) return inactive();
-  const file = join(homedir(), ".baton", "sessions", sid + ".json");
-  let s;
-  try { s = JSON.parse(readFileSync(file, "utf8")); } catch { return inactive(); }
-  if (!s.room) return inactive();
-
-  const room = String(s.room).replace(/^BTN-R-/, "").slice(0, 4);
-  let members = s.members;
-  // refresh member count at most every 5s (cheap, this room only, short timeout)
-  if (!(s.membersTs && Date.now() - s.membersTs < 5000)) {
-    try {
-      const ac = new AbortController();
-      const t = setTimeout(() => ac.abort(), 1500);
-      const r = await fetch(BASE + "/api/who", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: s.room }), signal: ac.signal,
-      });
-      clearTimeout(t);
-      const j = await r.json();
-      members = (j.members || []).length;
-      try { writeFileSync(file, JSON.stringify({ ...s, members, membersTs: Date.now() })); } catch { /* ignore */ }
-    } catch { /* network hiccup → use cached/none */ }
-  }
-  const cnt = members != null ? ` ${DIM}·${R} ${G}${members}명${R}` : "";
-  process.stdout.write(`${O}🏃 baton ${room}${R}${cnt}`);
-});
+const dim = "\x1b[2m", green = "\x1b[32m", orange = "\x1b[38;5;208m", reset = "\x1b[0m";
+function status({ session_id: sid }) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sid || "")) return;
+  const dir = join(homedir(), ".baton", "sessions", sid + ".d");
+  const rooms = readdirSync(dir).filter(n => /^[a-f0-9]{24}\.json$/.test(n)).flatMap(n => {
+    try { return [JSON.parse(readFileSync(join(dir, n), "utf8"))]; } catch { return []; }
+  }).filter(room => Date.now() - room.ts < 86400000);
+  if (!rooms.length) return;
+  const fresh = r => Date.now() - r.ts < 45000;
+  const pending = rooms.filter(r => r.phase === "notified").length;
+  const armed = rooms.filter(r => r.phase === "waiting" && fresh(r)).length;
+  const count = rooms.length === 1 && Number.isSafeInteger(rooms[0].members)
+    ? " · " + rooms[0].members + "명" : rooms.length > 1 ? " · " + rooms.length + "개 방" : "";
+  if (pending) return orange + "● baton 새 알림" + count + reset;
+  if (armed) return green + "● baton 수신 대기" + count + reset;
+  const label = rooms.some(r => r.phase === "pending" && fresh(r)) ? "승인 대기" : "수신 대기 꺼짐";
+  return dim + "○ baton " + label + count + reset;
+}
+let label;
+try {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  label = status(JSON.parse(input));
+} catch { /* no room for this session */ }
+process.stdout.write(label || dim + "○ baton" + reset);

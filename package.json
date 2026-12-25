@@ -1,13 +1,17 @@
 {
   "name": "baton-mcp",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "BATON — hand off AI work with a signed verification receipt (independent E2E-proven), over MCP",
   "main": "src/server.js",
   "directories": {
     "doc": "docs"
   },
   "scripts": {
-    "test": "node test/core.test.mjs",
+    "test": "node test/core.test.mjs && node --test test/wake.test.mjs test/transport.test.mjs",
+    "test:wake": "node --test test/wake.test.mjs test/transport.test.mjs",
+    "wake:install": "node bin/baton-install.mjs --install",
+    "wake:check": "node bin/baton-install.mjs --check",
+    "wake:remove": "node bin/baton-install.mjs --remove",
     "start": "node src/server.js"
   },
   "keywords": [],
@@ -21,15 +25,18 @@
     "zod": "^4.4.3"
   },
   "bin": {
-    "baton-watch": "bin/baton-watch.mjs"
+    "baton-watch": "bin/baton-watch.mjs",
+    "baton-wake": "bin/baton-install.mjs"
   },
   "mcpName": "io.github.vinsenzo83/baton",
   "files": [
     "src",
     "bin",
+    "public",
     "server.json",
     "README.md",
-    "USAGE.md"
+    "USAGE.md",
+    "docs/WAKE.md"
   ],
   "repository": {
     "type": "git",

@@ -2,6 +2,12 @@
 
 **Hand off AI work — with a receipt.**
 
+### v0.5.0 · 협업방 알림
+
+방에 새 쪽지가 오면 `baton_wait`가 즉시 반환됩니다. `baton_who`로 수신 대기 중인 세션을 확인할 수 있습니다. Claude Code 사용자는 [깨우기 설치 안내](docs/WAKE.md)에 따라 사용자 범위의 BATON HTTP 서버에 훅을 연결하세요. 이미 방에 들어와 있었다면 해당 세션에서 수신함을 한 번 확인하면 됩니다.
+
+When a room message arrives, an active `baton_wait` returns immediately. The optional [Claude Code hook](docs/WAKE.md) wakes an open, idle session with a fixed local reminder. The message itself stays out of the reminder.
+
 An AI did the work. How does the next person — or the next AI — know it actually *works*, not just that the build passed? BATON seals a unit of AI work into a portable capsule, and an **independent verifier** replays it and issues a **server-signed Verification Receipt**. The receiver trusts observed evidence, not a claim.
 
 > **Never trust an agent handoff without a receipt.**
@@ -51,7 +57,7 @@ Flip `verdict` to `"verified"` without re-signing and the badge is refused. A pa
 |---|---|---|
 | **Handoff** | `baton_pass` `baton_receive` `baton_diff` `baton_revoke` | Seal a work capsule into a code (`BTN-H-…`), hand it over, diff versions. Body encrypted with a code-derived key — the server never sees plaintext |
 | **Verify** | `baton_verify` `baton_verify_plan` `baton_consolidate` + `spider_*` ×6 | Independent verifier replays and issues the signed receipt (no observation, no 🕸️); `consolidate` gathers many handoffs into one result board by trust tier |
-| **Team rooms** *(supporting)* | `baton_create_room` `baton_new_invite` `baton_join` `baton_send` `baton_inbox` `baton_who` `baton_leave` `baton_kick` `baton_approve` `baton_close_room` | A persistent room the owner manages; people enter via rotating **invite codes** (`BTN-R-…`, 72h, re-issuable). Owner can kick, approve (optional gate), close. After join, activity is keyed by `member_id` |
+| **Team rooms** | `baton_create_room` `baton_new_invite` `baton_join` `baton_send` `baton_wait` `baton_inbox` `baton_who` `baton_leave` `baton_kick` `baton_approve` `baton_close_room` | Rotating 72-hour invites, optional approval, direct messages, broadcasts, live waiting and per-member listener status. |
 | **Operations** | `baton_task_*` `baton_git_*` `baton_cost_*` | Cycle-safe private task DAG, Git commit/diff/test evidence binding, and idempotent provider/model/task cost ledger |
 
 Operations dashboard: `/ops.html`. It stores only task metadata, Git evidence, and cost facts; BATON never asks for repository credentials.
@@ -72,9 +78,9 @@ Network dashboard: `/network.html`. Shared Memory encrypts bodies under the acco
 
 ```bash
 npm install
-npm test                                      # 15/15 E2E groups pass
+npm test                                      # core, wake, HTTP, stdio and isolated hook tests
 node src/server.js                            # stdio (local / any CLI)
-BATON_HTTP=1 PORT=8080 node src/server.js      # remote Streamable HTTP
+BATON_HTTP=1 PORT=8080 node src/server.js      # requires BATON_RECEIPT_SECRET in the server environment
 ```
 
 ### Register (remote)
