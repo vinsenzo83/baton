@@ -158,6 +158,7 @@ export function makeCore(store) {
     // be re-issued. To add someone new, issue a fresh invite (baton_new_invite) and share it.
     createRoom({ name, alias, api_key, require_approval = false } = {}) {
       if (alias != null) alias = normalizeAlias(alias);
+      if (alias && RESERVED.test(foldConfusable(alias))) throw new Error("This display alias is reserved.");
       // Owner identity = the api_key itself (no signup needed): owner_hash = codeHash(api_key).
       const ownerHash = api_key ? codeHash(api_key) : null;
       const room_id = roomCode();                       // stable internal id (owner keeps this)
@@ -166,7 +167,6 @@ export function makeCore(store) {
       store.addInvite(codeHash(invite), room_id, 72 * HOUR);
       let member_id = null;
       if (alias) {
-        if (RESERVED.test(foldConfusable(alias))) throw new Error(`Alias '${alias}' is reserved.`);
         member_id = store.teamJoin(room_id, alias, "creator", true).id;   // owner is auto-approved
       }
       return {

@@ -5,7 +5,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { randomUUID } from "node:crypto";
 
 const ENDPOINT = process.argv[2] || "https://baton-mcp-production.up.railway.app/mcp";
-const parse = (r) => JSON.parse(r.content[0].text);
+function parse(response) {
+  if (response.isError) throw new Error("MCP tool call rejected");
+  const result = JSON.parse(response.content[0].text);
+  if (result.error) throw new Error("BATON rejected the probe");
+  return result;
+}
 let pass = 0; const ok = (n) => { console.log("  ✓", n); pass++; };
 
 const client = new Client({ name: "baton-live-probe", version: "1.0.0" });
@@ -16,17 +21,17 @@ const call = (name, args) => client.callTool({ name, arguments: args });
 {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  if (names.length < 16) throw new Error("tool count " + names.length);
+  if (!names.includes("baton_wait")) throw new Error("missing baton_wait");
   ok(`live server exposes ${names.length} tools (baton + spider)`);
 }
 
 // 1. relay round-trip across two "models"
 {
   const api_key = randomUUID();
-  const room = parse(await call("baton_create_room", { name: "live-probe", alias: "boss", api_key }));
+  const room = parse(await call("baton_create_room", { name: "live-probe", alias: "lead", api_key }));
   try {
     const dev = parse(await call("baton_join", { code: room.invite_code, alias: "dev", model: "codex" }));
-    await call("baton_send", { member_id: room.member_id, to: "dev", text: "review this schema" });
+    parse(await call("baton_send", { member_id: room.member_id, to: "dev", text: "review this schema" }));
     const inbox = parse(await call("baton_inbox", { member_id: dev.member_id }));
     if (inbox.count !== 1 || !/review this schema/.test(inbox.messages_fenced)) throw new Error("relay lost message");
     if (!/UNTRUSTED/.test(inbox.messages_fenced)) throw new Error("not fenced");

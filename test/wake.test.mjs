@@ -20,6 +20,16 @@ function setup(t, opts = {}) {
   return { core, room, add, send, members, owner, db };
 }
 
+test("a rejected creator alias leaves no room, invite or membership behind", t => {
+  const { core, db } = setup(t);
+  const totals = () => ["rooms", "invites", "members"].map(table =>
+    db._db.prepare("SELECT COUNT(*) AS n FROM " + table).get().n);
+  const before = totals();
+  assert.throws(() => core.createRoom({ alias: "boss" }), /reserved/);
+  assert.throws(() => core.createRoom({ alias: "관리자" }), /reserved/);
+  assert.deepEqual(totals(), before);
+});
+
 test("targeted wake, no self delivery or cross-room notification, then broadcast", async t => {
   const { core, room, add, send, members } = setup(t);
   const a = add("Claude"), b = add("오퍼스");

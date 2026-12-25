@@ -2,7 +2,7 @@
 
 **Hand off AI work — with a receipt.**
 
-### v0.5.0 · 협업방 알림
+### v0.5.1 · 협업방 알림
 
 방에 새 쪽지가 오면 `baton_wait`가 즉시 반환됩니다. `baton_who`로 수신 대기 중인 세션을 확인할 수 있습니다. Claude Code 사용자는 [깨우기 설치 안내](docs/WAKE.md)에 따라 사용자 범위의 BATON HTTP 서버에 훅을 연결하세요. 이미 방에 들어와 있었다면 해당 세션에서 수신함을 한 번 확인하면 됩니다.
 

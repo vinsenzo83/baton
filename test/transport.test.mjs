@@ -159,6 +159,8 @@ test("HTTP MCP: live wait, delivery, no replay, scoped hooks and re-arm", { time
       tool_response: { content: [{ type: "text", text: JSON.stringify(peer) }] } };
     const refused = await hook(t, home, args, { ...event, mcp_server: { name: "baton", source: "project" } });
     assert.deepEqual(refused, { code: 0, out: "", err: "" });
+    const absent = await hook(t, home, args, { ...event, mcp_server: undefined });
+    assert.deepEqual(absent, { code: 0, out: "", err: "" });
     const initial = hook(t, home, args, event);
     await until(async () => (await status()).wait_clients.includes("claude-hook"), "Claude listener");
     const line = cli(home, ["bin/baton-status.mjs"], { session_id });
@@ -179,11 +181,40 @@ test("HTTP MCP: live wait, delivery, no replay, scoped hooks and re-arm", { time
     const armed = hook(t, home, args, { ...event, tool_name: "mcp__baton__baton_inbox",
       tool_input: { member_id: peer.member_id }, tool_response: [{ type: "text", text: JSON.stringify(inbox) }] });
     await until(async () => (await status()).listening, "re-armed listener");
+    const replacement = hook(t, home, args, { ...event, tool_name: "mcp__baton__baton_who",
+      tool_input: { member_id: peer.member_id }, tool_response: { members: [{ alias: "peer" }] } });
+    assert.deepEqual(await armed, { code: 0, out: "", err: "" }, "old hook retires quietly");
+    await until(async () => (await status()).wait_clients.includes("claude-hook"), "replacement hook");
     assert.ok((await call("leave", { member_id: peer.member_id })).left);
-    const ended = await armed;
+    const ended = await replacement;
     assert.deepEqual(ended, { code: 0, out: "", err: "" });
   });
   assert.equal(cli(home, ["bin/baton-install.mjs", "--remove"]).status, 0);
   const groups = JSON.parse(read(join(home, ".claude/settings.json"))).hooks.PostToolUse;
   assert.deepEqual(groups.map(g => g.matcher), ["Other"]);
+});
+
+test("HTTP metadata wait abort immediately clears presence and a reconnect recovers one DM", {
+  timeout: 15000, skip: !!remote,
+}, async t => {
+  const home = sandbox(t);
+  const base = await server(t, home);
+  const call = await mcp(t, new StreamableHTTPClientTransport(new URL(base + "/mcp")));
+  await inRoom(call, async ({ peer, status, dm }) => {
+    const wait = (signal, since = 0) => fetch(base + "/api/wait", {
+      method: "POST", headers: { "content-type": "application/json" }, signal,
+      body: JSON.stringify({ member_id: peer.member_id, since, client: "mcp" }),
+    });
+    const ac = new AbortController();
+    const pending = wait(ac.signal);
+    await until(async () => (await status()).listening, "presence");
+    ac.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    await until(async () => !(await status()).listening, "disconnect");
+    const stored = await dm("queued");
+    assert.equal(stored.wake.queued, 1);
+    const response = await wait();
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.deepEqual(await response.json(), { count: 1, next_since: stored.seq, timed_out: false });
+  });
 });

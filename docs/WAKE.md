@@ -1,10 +1,10 @@
-# BATON 0.5.0 협업방 알림
+# BATON 0.5.1 협업방 알림
 
 채팅을 열어 둔 사람, MCP에서 답을 기다리는 세션, Claude Code에서 깨우기를 켠 세션이 같은 방을 씁니다. 방의 전체 쪽지는 보낸 사람을 제외한 승인된 멤버에게 전달됩니다. 개인 쪽지는 지정한 멤버에게만 전달됩니다.
 
 ## Claude Code에서 켜기
 
-[GitHub 릴리스](https://github.com/vinsenzo83/baton/releases/tag/v0.5.0)의 `baton-wake-0.5.0.zip`을 풀고 압축을 푼 폴더에서 실행하세요. 소스 저장소를 받은 경우 저장소 루트에서도 같은 명령을 쓸 수 있습니다. 훅은 Node.js 22 이상에서 별도 패키지 설치 없이 실행됩니다.
+[GitHub 릴리스](https://github.com/vinsenzo83/baton/releases/tag/v0.5.1)의 `baton-wake-0.5.1.zip`을 풀고 압축을 푼 폴더에서 실행하세요. 소스 저장소를 받은 경우 저장소 루트에서도 같은 명령을 쓸 수 있습니다. 훅은 Node.js 22 이상에서 별도 패키지 설치 없이 실행됩니다.
 
 이미 사용자 범위에 `baton` HTTP 서버가 등록돼 있으면 첫 명령은 생략합니다.
 
